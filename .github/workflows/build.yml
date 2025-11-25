@@ -1,0 +1,75 @@
+name: Build iStoreOS for AX3000T (MT7981)
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Checkout (this repo - config files)
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt update
+          sudo apt install -y build-essential ccache xsltproc python3 unzip \
+            libncurses5-dev libssl-dev git gawk wget subversion zlib1g-dev \
+            file flex bison quilt binutils-dev qemu-user-static libelf-dev
+
+      - name: Clone iStoreOS source
+        run: |
+          git clone --depth 1 https://github.com/istoreos/istoreos.git istoreos
+          ls -la istoreos
+
+      - name: Copy device config (if exists)
+        run: |
+          # copy local config if provided under config/
+          if [ -d "./config" ]; then
+            cp -r config/* istoreos/
+          fi
+          cd istoreos
+          pwd
+          ls -la
+
+      - name: Update feeds and install
+        working-directory: istoreos
+        run: |
+          ./scripts/feeds update -a || true
+          ./scripts/feeds install -a || true
+
+      - name: Build image for AX3000T (non-interactive)
+        working-directory: istoreos
+        env:
+          FORCE_UNSAFE_CONFIGURE: "1"
+        run: |
+          # Try to build using PROFILE. This may take ~40-90 minutes.
+          # PACKAGES chosen minimal: luci (web UI) and luci-app-openclash placeholder
+          make -j$(nproc) image PROFILE="xiaomi,mi-router-ax3000t-an8855" \
+              PACKAGES="luci luci-compat luci-app-openclash" V=s || true
+          # If the above fails, attempt full make as fallback
+          if [ ! -d "bin/targets" ]; then
+            make -j1 V=s || true
+          fi
+
+      - name: Collect built artifacts
+        working-directory: istoreos
+        run: |
+          mkdir -p /tmp/artifacts
+          if ls bin/targets/*/*-sysupgrade.bin 1> /dev/null 2>&1; then
+            cp bin/targets/*/*-sysupgrade.bin /tmp/artifacts/ || true
+          fi
+          if ls bin/targets/*/*-factory.bin 1> /dev/null 2>&1; then
+            cp bin/targets/*/*-factory.bin /tmp/artifacts/ || true
+          fi
+          ls -la /tmp/artifacts || true
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: istoreos-ax3000t-artifacts
+          path: /tmp/artifacts
